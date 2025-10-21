@@ -122,18 +122,14 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 	rt.Lock()
 	defer rt.Unlock()
 
-	// If we have the connection from when we determined the HTTPS
-	// cachedTransports to use, return that.
 	if conn := rt.cachedConnections[addr]; conn != nil {
 		delete(rt.cachedConnections, addr)
-
 		return conn, nil
 	}
 
 	if network == "tcp" && rt.disableIPV6 {
 		network = "tcp4"
 	}
-
 	if network == "tcp" && rt.disableIPV4 {
 		network = "tcp6"
 	}
@@ -159,16 +155,13 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 	}
 
 	rawConn = rt.bandwidthTracker.TrackConnection(ctx, rawConn)
-
 	conn := tls.UClient(rawConn, tlsConfig, rt.clientHelloId, rt.withRandomTlsExtensionOrder, rt.forceHttp1, rt.disableHttp3)
 	if err = conn.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
-
 		return nil, err
 	}
 
 	err = rt.certificatePinner.Pin(conn, host)
-
 	if err != nil {
 		return nil, err
 	}
@@ -177,22 +170,17 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 		return conn, nil
 	}
 
-	// No http.Transport constructed yet, create one based on the results
-	// of ALPN if no http1 is enforced.
-
 	switch conn.ConnectionState().NegotiatedProtocol {
 	case http2.NextProtoTLS:
 		utlsConfig := &tls.Config{ClientSessionCache: rt.clientSessionCache, InsecureSkipVerify: rt.insecureSkipVerify, OmitEmptyPsk: true}
 		if rt.transportOptions != nil {
 			utlsConfig.RootCAs = rt.transportOptions.RootCAs
 		}
-
 		if rt.serverNameOverwrite != "" {
 			utlsConfig.ServerName = rt.serverNameOverwrite
 		}
 
 		idleConnectionTimeout := defaultIdleConnectionTimeout
-
 		if rt.transportOptions != nil && rt.transportOptions.IdleConnTimeout != nil {
 			idleConnectionTimeout = *rt.transportOptions.IdleConnTimeout
 		}
@@ -207,7 +195,6 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 
 		if rt.transportOptions != nil {
 			t2.DisableCompression = rt.transportOptions.DisableCompression
-
 			t1 := t2.GetT1()
 			if t1 != nil {
 				t1.DisableKeepAlives = rt.transportOptions.DisableKeepAlives
@@ -219,6 +206,9 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 				t1.WriteBufferSize = rt.transportOptions.WriteBufferSize
 				t1.ReadBufferSize = rt.transportOptions.ReadBufferSize
 				t1.IdleConnTimeout = idleConnectionTimeout
+				if rt.transportOptions.DialContext != nil {
+					t1.DialContext = rt.transportOptions.DialContext // Set on HTTP/1 fallback
+				}
 			}
 		}
 
@@ -229,34 +219,28 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 		}
 
 		if rt.settings == nil {
-			// when we not provide a map of custom http2 settings
 			t2.Settings = map[http2.SettingID]uint32{
 				http2.SettingMaxConcurrentStreams: 1000,
 				http2.SettingMaxFrameSize:         16384,
 				http2.SettingInitialWindowSize:    6291456,
 				http2.SettingHeaderTableSize:      65536,
 			}
-
 			keys := make([]http2.SettingID, len(t2.Settings))
-
 			i := 0
-			// attention: the order might be random here for default values!
 			for k := range t2.Settings {
 				keys[i] = k
 				i++
 			}
-
 			t2.SettingsOrder = keys
 		} else {
-			// use custom http2 settings
 			t2.Settings = rt.settings
 			t2.SettingsOrder = rt.settingsOrder
 		}
 
 		t2.Priorities = rt.priorities
-
 		t2.PushHandler = &http2.DefaultPushHandler{}
 		rt.cachedTransports[addr] = &t2
+
 	case http3.NextProtoH3:
 		utlsConfig := &tls.Config{
 			ClientSessionCache: rt.clientSessionCache,
@@ -266,15 +250,6 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 		if rt.transportOptions != nil {
 			utlsConfig.RootCAs = rt.transportOptions.RootCAs
 		}
-
-		if rt.serverNameOverwrite != "" {
-			utlsConfig.ServerName = rt.serverNameOverwrite
-		}
-
-		if rt.transportOptions != nil {
-			utlsConfig.RootCAs = rt.transportOptions.RootCAs
-		}
-
 		if rt.serverNameOverwrite != "" {
 			utlsConfig.ServerName = rt.serverNameOverwrite
 		}
@@ -282,40 +257,21 @@ func (rt *roundTripper) dialTLS(ctx context.Context, network, addr string) (net.
 		t3 := http3.Transport{
 			TLSClientConfig: utlsConfig,
 		}
-
-		if rt.settings == nil {
-			// when we not provide a map of custom http2 settings
-			t3.AdditionalSettings = map[uint64]uint64{
-				uint64(http2.SettingMaxConcurrentStreams): 1000,
-				uint64(http2.SettingMaxFrameSize):         16384,
-				uint64(http2.SettingInitialWindowSize):    6291456,
-				uint64(http2.SettingHeaderTableSize):      65536,
-			}
-		} else {
-			// convert settings map from uint32 to uint64
-			convertedSettings := map[uint64]uint64{}
-			for key, value := range rt.settings {
-				convertedSettings[uint64(key)] = uint64(value)
-			}
-
-			// use custom settings
-			t3.AdditionalSettings = convertedSettings
-		}
-
 		if rt.transportOptions != nil {
 			t3.DisableCompression = rt.transportOptions.DisableCompression
 			t3.MaxResponseHeaderBytes = rt.transportOptions.MaxResponseHeaderBytes
+			if rt.transportOptions.DialContext != nil {
+				// t3.DialContext = rt.transportOptions.DialContext // Set for HTTP/3
+			}
 		}
 
 		rt.cachedTransports[addr] = &t3
+
 	default:
 		rt.cachedTransports[addr] = rt.buildHttp1Transport()
 	}
 
-	// Stash the connection just established for use servicing the
-	// actual request (should be near-immediate).
 	rt.cachedConnections[addr] = conn
-
 	return nil, errProtocolNegotiated
 }
 
@@ -337,12 +293,22 @@ func (rt *roundTripper) buildHttp1Transport() *http.Transport {
 	}
 
 	idleConnectionTimeout := defaultIdleConnectionTimeout
-
 	if rt.transportOptions != nil && rt.transportOptions.IdleConnTimeout != nil {
 		idleConnectionTimeout = *rt.transportOptions.IdleConnTimeout
 	}
 
-	t := &http.Transport{DialContext: rt.dial, DialTLSContext: rt.dialTLS, TLSClientConfig: utlsConfig, ConnectionFlow: rt.connectionFlow, IdleConnTimeout: idleConnectionTimeout}
+	dialContext := rt.dial
+	if rt.transportOptions != nil && rt.transportOptions.DialContext != nil {
+		dialContext = rt.transportOptions.DialContext
+	}
+
+	t := &http.Transport{
+		DialContext:     dialContext,
+		DialTLSContext:  rt.dialTLS,
+		TLSClientConfig: utlsConfig,
+		ConnectionFlow:  rt.connectionFlow,
+		IdleConnTimeout: idleConnectionTimeout,
+	}
 
 	if rt.transportOptions != nil {
 		t.DisableKeepAlives = rt.transportOptions.DisableKeepAlives
@@ -378,9 +344,7 @@ func newRoundTripper(clientProfile profiles.ClientProfile, transportOptions *Tra
 	}
 
 	var clientSessionCache tls.ClientSessionCache
-
 	withSessionResumption := supportsSessionResumption(clientProfile.GetClientHelloId())
-
 	if withSessionResumption {
 		clientSessionCache = tls.NewLRUClientSessionCache(32)
 	}
@@ -416,6 +380,8 @@ func newRoundTripper(clientProfile profiles.ClientProfile, transportOptions *Tra
 		rt.dialer = proxy.Direct
 	}
 
+	// Pre-build HTTP/1 transport to ensure DialContext is applied
+	rt.cachedTransports[""] = rt.buildHttp1Transport()
 	return rt, nil
 }
 

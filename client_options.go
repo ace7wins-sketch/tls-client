@@ -1,6 +1,7 @@
 package tls_client
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ type TransportOptions struct {
 	ReadBufferSize         int   // If zero, a default (currently 4KB) is used.
 	DisableKeepAlives      bool
 	DisableCompression     bool
+	DialContext            func(ctx context.Context, network, addr string) (net.Conn, error) // Add this
 }
 
 type (
