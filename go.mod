@@ -1,4 +1,4 @@
-module github.com/bogdanfinn/tls-client
+module github.com/ace7wins-sketch/tls-client
 
 go 1.24.1
 
@@ -6,6 +6,7 @@ require (
 	github.com/bdandy/go-socks4 v1.2.3
 	github.com/bogdanfinn/fhttp v0.6.2
 	github.com/bogdanfinn/quic-go-utls v1.0.4-utls
+	github.com/bogdanfinn/tls-client v1.11.2
 	github.com/bogdanfinn/utls v1.7.4-barnius
 	github.com/google/uuid v1.6.0
 	github.com/stretchr/testify v1.9.0
